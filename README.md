@@ -1,7 +1,12 @@
 # Slate OS
 
-**Android 8.1 and a touch-first Linux shell for the iPad 2, started from
-iOS and leaving iOS in place.**
+**Android 8.1 and a touch-first Linux shell for the iPad 2 and the iPhone 4S,
+started from iOS and leaving iOS in place.**
+
+> **iPhone 4S branch:** Android runs from the iPhone 4S's own flash, through a
+> Linux driver for iOS's NAND translation layer (read and write). See
+> **[IPHONE_4S.md](IPHONE_4S.md)**, which also maps where the NAND driver is in
+> the code (`devices/a5/patches/files/drivers/mtd/nand/apple/`).
 
 Slate OS runs on the 2011 iPad 2 Wi-Fi (Apple A5, 512 MB). It is built on
 [Project Cascadia](https://github.com/rzxvx/Project-Cascadia), the
@@ -37,6 +42,10 @@ Linux edition:
 More in [gallery/](gallery/README.md).
 
 ## Supported hardware
+
+**iPhone 4S (iPhone4,1, N94AP), iOS 6.1.3:** the Android edition, from the
+phone's flash: [IPHONE_4S.md](IPHONE_4S.md).
+
 
 | device | state |
 |---|---|
