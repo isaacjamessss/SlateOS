@@ -19,7 +19,10 @@ AOSP="${AOSP:-/mnt/development/SlateAndroid/aosp}"
 IMAGE="${IMAGE:-slate-android-build:latest}"
 TAG="${TAG:-android-8.1.0_r81}"
 JOBS="${JOBS:-6}"
-LUNCH="${LUNCH:-slate_k93-userdebug}"
+# SLATE_DEVICE: k93 (iPad 2) or n94 (iPhone 4S); picks device/slate/<it>
+# and the lunch target
+SLATE_DEVICE="${SLATE_DEVICE:-k93}"
+LUNCH="${LUNCH:-slate_${SLATE_DEVICE}-userdebug}"
 CCACHE="${CCACHE:-$(dirname "$AOSP")/ccache}"
 MESA_OUT="${MESA_OUT:-$(dirname "$AOSP")/mesa/out}"       # android/gpu/build.sh
 
@@ -53,16 +56,18 @@ cmd_image() { dock build -t "$IMAGE" "$HERE/docker"; }
 # already in is left alone.
 cmd_prepare() {
     [ -f "$AOSP/build/envsetup.sh" ] || fail "no AOSP tree at $AOSP -- $0 sync"
-    say "device/slate/k93"
+    D=$SLATE_DEVICE
+    [ -d "$HERE/device/slate/$D" ] || fail "no device/slate/$D"
+    say "device/slate/$D"
     mkdir -p "$AOSP/device/slate"
-    rsync -a --delete --exclude /gpu/prebuilt "$HERE/device/slate/k93/" "$AOSP/device/slate/k93/"
+    rsync -a --delete --exclude /gpu/prebuilt "$HERE/device/slate/$D/" "$AOSP/device/slate/$D/"
     # the GPU driver, if android/gpu/build.sh has built it (device.mk: without
     # it the image is the one with software GL only)
-    rm -rf "$AOSP/device/slate/k93/gpu/prebuilt"
+    rm -rf "$AOSP/device/slate/$D/gpu/prebuilt"
     if [ -f "$MESA_OUT/vendor/lib/egl/libEGL_mesa.so" ]; then
         say "the GPU driver from $MESA_OUT"
-        mkdir -p "$AOSP/device/slate/k93/gpu/prebuilt"
-        cp -a "$MESA_OUT/vendor/lib" "$AOSP/device/slate/k93/gpu/prebuilt/"
+        mkdir -p "$AOSP/device/slate/$D/gpu/prebuilt"
+        cp -a "$MESA_OUT/vendor/lib" "$AOSP/device/slate/$D/gpu/prebuilt/"
     else
         say "no GPU driver in $MESA_OUT (android/gpu/build.sh): an image with software GL"
     fi

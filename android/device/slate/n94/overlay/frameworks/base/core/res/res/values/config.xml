@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Slate OS, Android edition: the framework told what kind of device this is. -->
+<resources>
+    <!-- a Wi-Fi tablet: no voice, no SMS -->
+    <bool name="config_voice_capable">false</bool>
+    <bool name="config_sms_capable">false</bool>
+    <!-- Home, Hold and volume are the only buttons: Back and Recents are on the glass -->
+    <bool name="config_showNavigationBar">true</bool>
+    <!-- no GPU driver yet: windows are drawn by Skia on the CPU -->
+    <bool name="config_avoidGfxAccel">true</bool>
+    <!-- no sensor HAL yet: stay in landscape, the panel's own orientation -->
+    <bool name="config_supportAutoRotation">false</bool>
+    <bool name="config_automatic_brightness_available">false</bool>
+    <!-- one user; a second zygote-forked user's worth of processes does not fit -->
+    <integer name="config_multiuserMaximumUsers">1</integer>
+    <bool name="config_disableLockscreenByDefault">true</bool>
+    <!-- never doze the radio away from a network-backed store -->
+    <integer name="config_wifi_framework_scan_interval">60000</integer>
+    <bool name="config_wifi_background_scan_support">false</bool>
+    <!-- suspend is not wired on this board (config/android.config) -->
+    <bool name="config_unplugTurnsOnScreen">false</bool>
+    <bool name="config_dreamsSupported">false</bool>
+    <bool name="config_safe_media_volume_enabled">false</bool>
+    <!-- Night mode on by default (UiModeManager): apps on a DayNight theme
+         come up dark.  8.1 has no system-wide dark theme; SystemUI goes dark
+         from the black default wallpaper. -->
+    <integer name="config_defaultNightMode">2</integer>
+    <!-- Home as on iOS: a double press opens the recent apps -->
+    <integer name="config_doubleTapOnHomeBehavior">1</integer>
+</resources>

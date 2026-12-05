@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Slate OS, iPad 2: every frame is composed on the CPU (SwiftShader), and
+     an animation is sixty of them a second.  Off by default; Developer
+     options > the three animation scales bring them back. -->
+<resources>
+    <fraction name="def_window_animation_scale">0%</fraction>
+    <fraction name="def_window_transition_scale">0%</fraction>
+    <fraction name="def_animator_duration_scale">0%</fraction>
+</resources>

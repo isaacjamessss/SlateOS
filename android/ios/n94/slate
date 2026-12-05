@@ -1,0 +1,51 @@
+#!/bin/sh
+# slate -- leave iOS for Slate OS (Linux / Android) on this iPhone 4S.
+#
+#   slate            unmount the Slate volume, sync, and start kloader:
+#                    the screen goes dark; wait 3-5 s, then press Home.
+#   slate mount      mount the Slate volume (disk0s1s3) at /private/var/slate (iFile)
+#   slate umount     unmount it
+#   slate grow [GB]  grow the Slate volume to fill its partition, and Android's
+#                    data.img to GB (default 6); Linux grows the ext4 inside at
+#                    its next start
+#
+# Today the PC still sends the kernel over the cable after the Home press
+# (boot-4s-android.sh / cascadia n94 flash); the flash-only boot comes next.
+# The volume MUST be unmounted before Linux starts: Linux will not write to an
+# HFS+ volume iOS left mounted.
+VOL=/dev/disk0s1s3
+MNT=/private/var/slate
+K=/var/root/kdfu
+is_mounted() { mount | grep -q " on $MNT "; }
+case "${1:-boot}" in
+    mount)
+        is_mounted && { echo "already mounted at $MNT"; exit 0; }
+        mkdir -p $MNT && /sbin/mount_hfs $VOL $MNT && echo "mounted at $MNT" ;;
+    umount|unmount)
+        is_mounted || { echo "not mounted"; exit 0; }
+        sync; umount $MNT && echo "unmounted" ;;
+    grow)
+        GB=${2:-6}
+        is_mounted || { mkdir -p $MNT && /sbin/mount_hfs $VOL $MNT; } || exit 1
+        # the partition's size, from the raw device
+        SZ=$(/var/root/mt/devsize /dev/rdisk0s1s3 2>/dev/null)
+        [ -n "$SZ" ] || { echo "could not read the partition's size"; exit 1; }
+        /var/root/mt/hfsgrow $MNT $SZ || exit 1
+        df -k $MNT
+        if [ -f $MNT/data.img ]; then
+            /var/root/mt/extend $MNT/data.img $((GB * 1024 * 1024 * 1024)) && ls -l $MNT/data.img
+        fi
+        sync ;;
+    boot)
+        if is_mounted; then
+            sync; umount $MNT || { echo "the Slate volume is busy (iFile open on it?): close it and try again"; exit 1; }
+            echo "Slate volume unmounted"
+        fi
+        sync
+        [ -x $K/kloader ] && [ -f $K/ibss ] || { echo "no kloader / ibss in $K"; exit 1; }
+        echo "Starting kloader. When the screen goes DARK: wait 3-5 seconds, then press Home once."
+        cd $K && rm -f kl.log
+        sh -c "trap '' HUP PIPE TERM; exec ./kloader ./ibss > $K/kl.log 2>&1" </dev/null >/dev/null 2>&1 &
+        sleep 1 ;;
+    *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

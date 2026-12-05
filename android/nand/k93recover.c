@@ -26,6 +26,10 @@
  * ppn_set_power_state; it is built here with its asynchronous value as 2
  * (android/nand/build.sh), which is what the kernel driver sends.
  */
+/* blocks a CAU: 2048 on the iPad 2, 2064 on the iPhone 4S (build.sh builds both) */
+#ifndef NAND_BLOCKS
+#define NAND_BLOCKS     2048
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,7 +85,7 @@ int main(int argc, char **argv)
         }
         st = 0;
         if (ppn_params(bus, 0, buf, &st) || st != 0x40 || memcmp(buf, "PPN Device Info", 15)
-            || le32(buf + 0x10) != 2 || le32(buf + 0x18) != 2048 || le32(buf + 0x20) != 256
+            || le32(buf + 0x10) != 2 || le32(buf + 0x18) != NAND_BLOCKS || le32(buf + 0x20) != 256
             || le32(buf + 0x34) != 8224) {
             printf("FMI%d: device parameters: status 0x%02x, or not this iPad's flash; stopping\n", bus, st);
             return 1;

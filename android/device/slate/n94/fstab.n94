@@ -1,0 +1,8 @@
+# Slate OS, Android edition.  /system and /data are mounted before Android's
+# init starts (the boot's own Linux does it: android/target/slate-android),
+# and swap is its zram, so there is nothing for fs_mgr to mount.  vold reads
+# this file for removable volumes; there are none yet.
+# fs_mgr treats a file with no entries as unreadable, and vold then runs with
+# no fstab at all.  One vold-managed entry for USB storage (a 30-pin adapter
+# on the iPad's OTG port; untested) keeps the file valid.
+/devices/platform/*/usb*    auto    auto    defaults    voldmanaged=usb:auto

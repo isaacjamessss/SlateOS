@@ -22,8 +22,20 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$ROOT":/src:ro -v "$OUT":/out cas
     sed -i "s/^#define PPN_PS_ASYNC .*/#define PPN_PS_ASYNC            0x02/" $T/ppn.h
     grep -q "PPN_PS_ASYNC            0x02" $T/ppn.h
     $CC -I $T -o /out/k93recover /src/android/nand/k93recover.c $T/ppn.c
+    # The iPhone 4S (N94): 2064 blocks a CAU, so 12 block bits (its device
+    # parameters, 0x18 and 0x1c): the CAU sits at bit 20 of a row, not 19.
+    mkdir -p /out/n94
+    cp $N/ppn.h $T/ppn.h
+    sed -i "s/(uint32_t)(cau) << 19)/(uint32_t)(cau) << 20)/" $T/ppn.h
+    grep -q "(cau) << 20)" $T/ppn.h
+    $CC -DNAND_BLOCKS=2064 -DNAND_T_USER=1 -DNAND_LBA_OFF=8 -I $T -o /out/n94/k93scan /src/android/nand/k93scan.c $T/ppn.c
+    $CC -DNAND_BLOCKS=2064 -DNAND_T_USER=1 -DNAND_LBA_OFF=8 -DNAND_SECTOR_4K -I $T -o /out/n94/k93nand /src/android/nand/k93nand.c $T/ppn.c
+    sed -i "s/^#define PPN_PS_ASYNC .*/#define PPN_PS_ASYNC            0x02/" $T/ppn.h
+    $CC -DNAND_BLOCKS=2064 -I $T -o /out/n94/k93recover /src/android/nand/k93recover.c $T/ppn.c
     # and the launcher'"'"'s helper that mounts an image file without caching the file itself
     arm-linux-gnueabihf-gcc -static -O2 -Wall -o /out/slate-loop /src/android/target/slate-loop.c
+    # and the sized loop for an HFS+ volume smaller than its partition (iPhone 4S)
+    arm-linux-gnueabihf-gcc -static -O2 -Wall -o /out/slate-losize /src/android/target/slate-losize.c
     rm -rf $T
 '
 ls -la "$OUT"/k93scan "$OUT"/k93nand "$OUT"/k93recover "$OUT"/slate-loop

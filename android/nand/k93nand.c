@@ -48,18 +48,47 @@
 
 #include "ppn.h"
 
-#define BLOCKS          2048
+/* blocks a CAU: 2048 on the iPad 2, 2064 on the iPhone 4S (build.sh builds both) */
+#ifndef NAND_BLOCKS
+#define NAND_BLOCKS     2048
+#endif
+#define BLOCKS          NAND_BLOCKS
 #define PAGES           256
 #define PAGE_RAW        8224
 #define META_OFF        1024
 #define META_READ       (META_OFF + 16)
+/*
+ * The logical unit.  iOS 9 on the iPad 2: one 8 KiB logical block a page.
+ * iOS 6.1.3 on the iPhone 4S (NAND_SECTOR_4K): a 4 KiB sector, two to a
+ * page, each with its own record: a page is two 4112-byte halves, each
+ * [1024 data][16-byte record][3072 data] (record 0 at 1024, record 1 at
+ * 5136).  The two sectors of a page need not be neighbours (one page held
+ * 6177 and 4131).  The map holds where << 1 | half.  (2026-12-04, found
+ * when HFS refused an extents node taken as "L + 1".)
+ */
+#define SECT_RAW        4112
+#ifdef NAND_SECTOR_4K
+#define LBA_SIZE        4096
+#define MAX_LBA         (1u << 22)
+#else
 #define LBA_SIZE        8192
 #define MAX_LBA         (1u << 21)
+#endif
 #define NOWHERE         0xffffffffu
-#define T_USER          0x00
+/* A page's 16-byte record: type, pad, 48-bit write sequence, then two
+ * 32-bit fields.  iOS 9.3.5 on the iPad 2: user data is type 0 and the
+ * logical block is at 12.  iOS 6.1.3 on the iPhone 4S (and iOS 8 on the
+ * mini): type 1, logical block at 8, the stamp at 12 (k93scan, 2026-12-04). */
+#ifndef NAND_T_USER
+#define NAND_T_USER     0x00
+#endif
+#ifndef NAND_LBA_OFF
+#define NAND_LBA_OFF    12
+#endif
+#define T_USER          NAND_T_USER
 #define T_TOC           0x1c
 #define TOC_ENTRIES     (4 * PAGES - 1)
-#define LWVM_CHUNK_LBAS 2048u               /* 16 MiB */
+#define LWVM_CHUNK_LBAS ((16u << 20) / LBA_SIZE)  /* 16 MiB */
 #define LWVM_HDR        0xf000
 #define LWVM_FREE       0xf3ff
 
@@ -193,7 +222,7 @@ static int mount_map(void)
             first_st[die][blk] = st;
             first_type[die][blk] = buf[META_OFF];
             first_seq[die][blk] = meta_seq(buf + META_OFF);
-            first_lba[die][blk] = le32(buf + META_OFF + 12);
+            first_lba[die][blk] = le32(buf + META_OFF + NAND_LBA_OFF);
             if (stop)
                 return -1;
         }
@@ -218,6 +247,52 @@ static int mount_map(void)
         }
         if (!any)
             continue;
+#ifdef NAND_SECTOR_4K
+        /*
+         * iOS 6's table of contents (die 3's last page, type 0x1c): runs of
+         * 16 bytes -- first sector index in the group, a stamp, the first
+         * logical sector, a count -- over the group's 2046 data sectors in
+         * write order (die 0..3 across, two sectors a page, then down).  A
+         * group is written in one go: sector i's sequence is the first
+         * page's plus i.  Anything that does not add up: read page by page.
+         * K93NAND_NOTOC=1 forces that (to check the tables against it).
+         */
+        if (all && !getenv("K93NAND_NOTOC")) {
+            uint8_t st = page(WHERE(3, blk, PAGES - 1), buf, PAGE_RAW);
+            if (PPN_ST_OK(st) && buf[META_OFF] == T_TOC) {
+                static uint8_t d[2 * LBA_SIZE];
+                for (unsigned h = 0; h < 2; h++) {
+                    memcpy(d + h * LBA_SIZE, buf + h * SECT_RAW, META_OFF);
+                    memcpy(d + h * LBA_SIZE + META_OFF, buf + h * SECT_RAW + META_OFF + 16, LBA_SIZE - META_OFF);
+                }
+                const unsigned total = 4 * PAGES * 2 - 2;
+                unsigned covered = 0, ok = 1;
+                unsigned long mark = nloose;
+                for (unsigned o = 0; o + 16 <= sizeof(d) && covered < total; o += 16) {
+                    uint32_t idx = le32(d + o), lba = le32(d + o + 8), cnt = le32(d + o + 12);
+                    if (idx != covered || !cnt || idx + cnt > total || lba + cnt > MAX_LBA) {
+                        ok = 0;
+                        break;
+                    }
+                    for (uint32_t k = 0; k < cnt && ok; k++) {
+                        uint32_t i = idx + k;
+                        uint32_t w = WHERE((i >> 1) & 3, blk, i >> 3) << 1 | (i & 1);
+                        if (add_loose(first_seq[0][blk] + i, w, lba + k))
+                            return -1;
+                    }
+                    covered += cnt;
+                }
+                ok &= covered == total && le32(d + 8) == first_lba[0][blk];
+                if (ok) {
+                    g->kind = 1;
+                    ntoc++;
+                    continue;
+                }
+                nloose = mark;              /* drop what this table added */
+            }
+        }
+        all = 0;
+#endif
         if (all) {
             uint8_t st = page(WHERE(3, blk, PAGES - 1), buf, PAGE_RAW);
             if (PPN_ST_OK(st) && buf[META_OFF] == T_TOC) {
@@ -232,7 +307,7 @@ static int mount_map(void)
                 /* the last entry: die 2's last page (die 3's is the table) */
                 st = page(WHERE(2, blk, PAGES - 1), buf, META_READ);
                 if (agrees && PPN_ST_OK(st) && buf[META_OFF] == T_USER
-                    && le32(buf + META_OFF + 12) == toc[TOC_ENTRIES - 1]) {
+                    && le32(buf + META_OFF + NAND_LBA_OFF) == toc[TOC_ENTRIES - 1]) {
                     g->kind = 1;
                     g->first = first_seq[0][blk];
                     g->last = meta_seq(buf + META_OFF);
@@ -248,13 +323,35 @@ static int mount_map(void)
             if (!user[die])
                 continue;
             for (unsigned pg = 0; pg < PAGES; pg++) {
+#ifdef NAND_SECTOR_4K
+                /* both sectors' records: the first 5152 bytes of the page */
+                uint8_t st4 = page(WHERE(die, blk, pg), buf, SECT_RAW + META_READ);
+                if (st4 == PPN_ST_ERASED)
+                    break;
+                if (!PPN_ST_OK(st4))
+                    continue;
+                for (unsigned h = 0; h < 2; h++) {
+                    const uint8_t *m = buf + h * SECT_RAW + META_OFF;
+                    uint32_t l = le32(m + NAND_LBA_OFF);
+                    if (m[0] != T_USER || l >= MAX_LBA)
+                        continue;
+                    uint64_t s4 = meta_seq(m);
+                    if (add_loose(s4, WHERE(die, blk, pg) << 1 | h, l))
+                        return -1;
+                    if (s4 < g->first)
+                        g->first = s4;
+                    if (s4 > g->last)
+                        g->last = s4;
+                }
+                continue;
+#endif
                 uint8_t st = page(WHERE(die, blk, pg), buf, META_READ);
                 if (st == PPN_ST_ERASED)
                     break;
-                if (!PPN_ST_OK(st) || buf[META_OFF] != T_USER || le32(buf + META_OFF + 12) >= MAX_LBA)
+                if (!PPN_ST_OK(st) || buf[META_OFF] != T_USER || le32(buf + META_OFF + NAND_LBA_OFF) >= MAX_LBA)
                     continue;
                 uint64_t s = meta_seq(buf + META_OFF);
-                if (add_loose(s, WHERE(die, blk, pg), le32(buf + META_OFF + 12)))
+                if (add_loose(s, WHERE(die, blk, pg), le32(buf + META_OFF + NAND_LBA_OFF)))
                     return -1;
                 if (s < g->first)
                     g->first = s;
@@ -288,6 +385,11 @@ static int mount_map(void)
 
     /* 4. the pages of groups without a table, oldest first */
     qsort(loose, nloose, sizeof(*loose), by_seq);
+#ifdef NAND_SECTOR_4K
+    /* oldest first, so the newest copy of each sector is the one left */
+    for (unsigned long n = 0; n < nloose; n++)
+        l2p[loose[n].lba] = loose[n].where;   /* already where << 1 | half */
+#else
     for (unsigned long n = 0; n < nloose; n++) {
         uint32_t old = l2p[loose[n].lba];
         if (old != NOWHERE) {
@@ -301,6 +403,7 @@ static int mount_map(void)
         }
         l2p[loose[n].lba] = loose[n].where;
     }
+#endif
     free(loose);
 
     unsigned long mapped = 0;
@@ -308,7 +411,8 @@ static int mount_map(void)
         mapped += l2p[l] != NOWHERE;
     fprintf(stderr, "k93nand: %u block groups by their tables, %u page by page (%lu pages), %lu settled by "
             "sequence; %lu logical blocks (%lu MiB); %lu reads, %lu bus failures, %.1f s\n",
-            ntoc, nscan, nloose, nsettled / 2, mapped, mapped / 128, nreads, nfails, now() - t0);
+            ntoc, nscan, nloose, nsettled / 2, mapped, (unsigned long)((uint64_t)mapped * LBA_SIZE >> 20), nreads,
+            nfails, now() - t0);
     return nfails ? -1 : 0;
 }
 
@@ -316,23 +420,37 @@ static int mount_map(void)
 static int read_lba(uint32_t lba, uint8_t *out)
 {
     static uint8_t buf[PAGE_RAW + 32] __attribute__((aligned(4)));
-    static uint32_t have = NOWHERE;
+    static uint32_t have = NOWHERE;         /* the page in buf */
     if (lba >= MAX_LBA || l2p[lba] == NOWHERE) {
         memset(out, 0, LBA_SIZE);
         return 0;
     }
-    if (have != lba) {
+#ifdef NAND_SECTOR_4K
+    uint32_t where = l2p[lba] >> 1, half = l2p[lba] & 1;
+    const uint32_t base = half * SECT_RAW;
+#else
+    uint32_t where = l2p[lba];
+    const uint32_t base = 0;
+#endif
+    if (have != where) {
         have = NOWHERE;
-        uint8_t st = page(l2p[lba], buf, PAGE_RAW);
-        if (!PPN_ST_OK(st) || buf[META_OFF] != T_USER || le32(buf + META_OFF + 12) != lba) {
-            fprintf(stderr, "k93nand: logical block %u at %u: status 0x%02x, type %u, block %u\n", lba, l2p[lba],
-                    st, buf[META_OFF], le32(buf + META_OFF + 12));
+        uint8_t st = page(where, buf, PAGE_RAW);
+        if (!PPN_ST_OK(st)) {
+            fprintf(stderr, "k93nand: logical block %u at %u: status 0x%02x\n", lba, where, st);
             return -1;
         }
-        have = lba;
+        have = where;
     }
-    memcpy(out, buf, META_OFF);
-    memcpy(out + META_OFF, buf + META_OFF + 16, LBA_SIZE - META_OFF);
+    /* every sector is checked against its own record */
+    const uint8_t *m = buf + base + META_OFF;
+    if (m[0] != T_USER || le32(m + NAND_LBA_OFF) != lba) {
+        fprintf(stderr, "k93nand: logical block %u at %u: type %u, block %u\n", lba, where, m[0],
+                le32(m + NAND_LBA_OFF));
+        return -1;
+    }
+    /* [META_OFF data][record][the rest] */
+    memcpy(out, buf + base, META_OFF);
+    memcpy(out + META_OFF, buf + base + META_OFF + 16, LBA_SIZE - META_OFF);
     return 0;
 }
 
@@ -347,13 +465,13 @@ struct part {
 static struct part parts[12];
 static int nparts;
 
-static int lwvm_load(void)
+static int lwvm_load_at(uint32_t at)
 {
     uint8_t h[LBA_SIZE];
     static const uint8_t magic[16] = { 0x6a, 0x90, 0x88, 0xcf, 0x8a, 0xfd, 0x63, 0x0a,
                                        0xe3, 0x51, 0xe2, 0x48, 0x87, 0xe0, 0xb9, 0x8b };
-    if (read_lba(0, h) || memcmp(h, magic, 16)) {
-        fprintf(stderr, "k93nand: no LwVM header in logical block 0\n");
+    if (read_lba(at, h) || memcmp(h, magic, 16)) {
+        fprintf(stderr, "k93nand: no LwVM header in logical block %u\n", at);
         return -1;
     }
     uint32_t n = le32(h + 0x28);
@@ -381,6 +499,23 @@ static int lwvm_load(void)
             p->size = (uint64_t)p->nchunks * LWVM_CHUNK_LBAS * LBA_SIZE;
     }
     nparts = n < 12 ? n : 12;
+    return 0;
+}
+
+/*
+ * iOS 6.1.3 on the 4S: sector 0's table has one partition, "LwVM", the
+ * whole disk; the table iOS uses (System, Data) is in the last sector of
+ * chunk 0, and its chunk map counts from sector 0 (System's HFSX header is
+ * at sector 4096 = chunk 1).  Seen on the 4S, 2026-12-04.
+ */
+static int lwvm_load(void)
+{
+    if (lwvm_load_at(0))
+        return -1;
+    if (nparts == 1 && !strcmp(parts[0].name, "LwVM")) {
+        fprintf(stderr, "k93nand: logical block 0 has only \"LwVM\": the table at %u\n", LWVM_CHUNK_LBAS - 1);
+        return lwvm_load_at(LWVM_CHUNK_LBAS - 1);
+    }
     return 0;
 }
 

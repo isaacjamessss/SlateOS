@@ -1,0 +1,8 @@
+# The iPhone 4S (N94) build of the offline harness: make -f Makefile.n94
+include Makefile
+CFLAGS += -DSFTL_N94
+nandtest-n94: $(SRCS) $(wildcard $(APPLE)/*.h)
+	$(CC) $(CFLAGS) -o $@ $(SRCS)
+N94SRCS := n94probe.c $(APPLE)/sftl_map.c $(APPLE)/sftl_mount.c $(APPLE)/sftl_format.c $(APPLE)/sftl_lwvm.c
+n94probe: $(N94SRCS) $(wildcard $(APPLE)/*.h)
+	$(CC) $(CFLAGS) -DSFTL_NO_WRITE -o $@ $(N94SRCS)

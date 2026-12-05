@@ -64,7 +64,14 @@ case "$BOARD" in
           # landscape 1024x768 scanout; the stack below the kernel at
           # 0x80008000, not inside it (docs/k93-bringup.md)
           BOARD_LOADER_FLAGS="-DBOARD_K93 -DFB_TEXT_W=1024 -DFB_TEXT_H=768 -DFB_TEXT_STRIDE=4096 -DBOOT_STACK_TOP=0x80007000" ;;
-    *) printf 'error: unknown BOARD=%s (p105 or k93)\n' "$BOARD" >&2; exit 1 ;;
+    # iPhone 4S: the K93's S5L8940X; first-boot tree dts/n94ap.dts (PMU,
+    # touch, Wi-Fi, audio off until ported).  Its bootchain comes from
+    # ~/Projects/iphone4s/tools/build-bootchain.py n94 (not ./cascadia firmware).
+    n94)  BOARD_MODEL="iPhone4,1"; BOARD_CMD=n94; BOARD_DESC="iPhone 4S (iPhone4,1)"
+          BOARD_FW="$ROOT/build/n94/firmware"; BOARD_KEEP="$ROOT/build/n94/keep"
+          BOARD_CONFIG_EXTRA="config/k93ap.config config/n94ap.config"
+          BOARD_LOADER_FLAGS="-DBOARD_N94 -DFB_TEXT_W=640 -DFB_TEXT_H=960 -DFB_TEXT_STRIDE=2560 -DFB_TEXT_SCANOUT=0x9F8F4000u -DBOOT_STACK_TOP=0x80007000" ;;
+    *) printf 'error: unknown BOARD=%s (p105, k93 or n94)\n' "$BOARD" >&2; exit 1 ;;
 esac
 export BOARD BOARD_MODEL BOARD_FW BOARD_KEEP
 
@@ -78,7 +85,7 @@ EDITION="${CASCADIA_EDITION:-linux}"
 case "$EDITION" in
     linux) ;;
     android)
-        [ "$BOARD" = k93 ] || { printf 'error: the Android edition is for the iPad 2 (./cascadia k93)\n' >&2; exit 1; }
+        case "$BOARD" in k93|n94) ;; *) printf 'error: the Android edition is for the iPad 2 (./cascadia k93) or the iPhone 4S (./cascadia n94)\n' >&2; exit 1 ;; esac
         BOARD_CONFIG_EXTRA="$BOARD_CONFIG_EXTRA config/android.config"
         export CASCADIA_UI=off ;;
     *) printf 'error: unknown CASCADIA_EDITION=%s (linux or android)\n' "$EDITION" >&2; exit 1 ;;
@@ -622,7 +629,7 @@ make_overlay() {
     # root with these modes (assemble.py tightens them again, and checks)
     umask 022
     rm -rf "$OVL"; mkdir -p "$OVL"
-    if [ "$BOARD" = k93 ]; then make_overlay_k93; else make_overlay_p105; fi
+    case "$BOARD" in k93) make_overlay_k93 ;; n94) make_overlay_n94 ;; *) make_overlay_p105 ;; esac
     make_overlay_common
 }
 
@@ -642,6 +649,26 @@ make_overlay_k93() {
             note "note: no $f yet -- ./cascadia k93 firmware"
         fi
     done
+}
+
+make_overlay_n94() {
+    local f
+    mkdir -p "$OVL/lib/firmware/brcm" "$OVL/lib/firmware/apple"
+    for f in N94.mtprops brcm/brcmfmac4330.bin apple/sgx543.fw; do
+        if [ -s "$BOARD_FW/$f" ]; then
+            cp "$BOARD_FW/$f" "$OVL/lib/firmware/$f"
+            note "ok: $f ($BOARD_FW)"
+        else
+            note "note: no $f yet (iPhone 4S: copy from the phone into $BOARD_FW)"
+        fi
+    done
+    # Wi-Fi: brcmfmac asks for brcm/brcmfmac4330.bin (the iPad 3's name).
+    # It is uno3.trx with the Murata module's NVRAM: this phone's chip says
+    # V=m in its USB product string.  All three variants for other 4Ss.
+    if [ -d "$BOARD_FW/brcm/uno3" ]; then
+        cp -r "$BOARD_FW/brcm/uno3" "$OVL/lib/firmware/brcm/"
+        note "ok: brcm/uno3 (Wi-Fi NVRAM variants)"
+    fi
 }
 
 make_overlay_p105() {
@@ -722,6 +749,7 @@ make_overlay_common() {
         if [ -x "$nd/slate-loop" ]; then
             install -m 755 "$nd/slate-loop" "$OVL/usr/local/bin/"
             note "ok: slate-loop (image files mounted with direct I/O)"
+            [ ! -x "$nd/slate-losize" ] || install -m 755 "$nd/slate-losize" "$OVL/usr/local/bin/"
         else
             note "no slate-loop in $nd: image files will be mounted through the page cache (android/nand/build.sh)"
         fi
@@ -973,9 +1001,9 @@ cmd_build() {
     # kernel's command line, wherever it is started from.
     if [ "$EDITION" = android ]; then
         mkdir -p "$ROOT/build"
-        sed 's/ iomem=relaxed"/ iomem=relaxed androidboot.hardware=k93 androidboot.selinux=permissive slate.edition=android loop.max_part=7"/' \
+        sed "s/ iomem=relaxed\"/ iomem=relaxed androidboot.hardware=$BOARD androidboot.selinux=permissive slate.edition=android loop.max_part=7\"/" \
             "$ROOT/$DTS" > "$ROOT/build/${BOARD}ap-android.dts"
-        grep -q 'androidboot.hardware=k93' "$ROOT/build/${BOARD}ap-android.dts" || fail "could not add Android's boot arguments"
+        grep -q "androidboot.hardware=$BOARD" "$ROOT/build/${BOARD}ap-android.dts" || fail "could not add Android's boot arguments"
         # Every kernel message used to go out of the serial port nobody
         # listens on, one character at a time with the kernel waiting
         # (earlycon, loglevel=8 ignore_loglevel): 10-20 ms a line, and
@@ -987,7 +1015,7 @@ cmd_build() {
             grep -q 'ignore_loglevel' "$ROOT/build/${BOARD}ap-android.dts" && fail "could not quieten the Android edition's console"
             note "boot: quiet console (loglevel=3); SLATE_ANDROID_CONSOLE=verbose for all of it"
         fi
-        note "boot: Android edition (androidboot.hardware=k93, SELinux permissive)"
+        note "boot: Android edition (androidboot.hardware=$BOARD, SELinux permissive)"
         DTS="build/${BOARD}ap-android.dts"
     fi
     if ! out=$(in_docker "dtc -I dts -O dtb -f $DTS -o $DTB" 2>&1); then
@@ -1014,7 +1042,7 @@ cmd_build() {
     ( cd "$ROOT/build/initramfs-root" && rm -f lib/firmware/P105.mtprops lib/firmware/brcm/brcmfmac4334.bin \
           lib/firmware/brcm/BCM4334B0.hcd lib/firmware/apple/sgx543.fw root/.ssh/authorized_keys \
           etc/dropbear/dropbear_ed25519_host_key etc/nfsroot etc/build-date )
-    for k in "$ROOT/build/keep" "$ROOT/build/k93/keep"; do
+    for k in "$ROOT/build/keep" "$ROOT/build/k93/keep" "$ROOT/build/n94/keep"; do
         [ -d "$k" ] || continue
         ( cd "$k" && find . -type f ) | while read -r f; do rm -f "$ROOT/build/initramfs-root/$f"; done
     done
@@ -1350,7 +1378,7 @@ host_tool() {
 # The iPad mini's own: its prebuilt releases, its NAND install, its app.  The
 # iPad 2 builds its kernel here and keeps Linux on its NAND its own way
 # (docs/k93-bringup.md).
-if [ "$BOARD" = k93 ]; then
+if [ "$BOARD" = k93 ] || [ "$BOARD" = n94 ]; then
     case "${1:-}" in
         get|install|uninstall|nand-volume)
             fail "./cascadia k93 $1 is the iPad mini's (its prebuilt releases, its NAND install) -- for the iPad 2: ./cascadia k93 firmware, rootfs, build, flash (docs/k93-bringup.md)" ;;

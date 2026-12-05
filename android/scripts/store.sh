@@ -19,7 +19,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AOSP="${AOSP:-/mnt/development/SlateAndroid/aosp}"
 STORE="${STORE:-/mnt/development/SlateAndroid/store}"
-OUT="$AOSP/out/target/product/k93"
+OUT="$AOSP/out/target/product/${SLATE_DEVICE:-k93}"
 BUILD_IMAGE="${BUILD_IMAGE:-slate-android-build:latest}"
 NAME="${NAME:-slate-store}"
 BIND="${BIND:-10.55.0.1}"; PORT="${PORT:-12049}"; NBD_PORT="${NBD_PORT:-12050}"; CLIENTS="${CLIENTS:-10.55.0.2}"

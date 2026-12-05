@@ -18,7 +18,8 @@
  *                            A block's pages stop at the first erased one.
  *   k93scan read DIE BLOCK PAGE   one whole page (8224 bytes) to stdout
  *   k93scan pages            stdin: 8-byte records, u32 where
- *                            ((die * 2048 + block) * 256 + page, or ffffffff)
+ *                            ((die * BLOCKS + block) * 256 + page, or ffffffff;
+ *                            BLOCKS 2048 on the iPad 2, 2064 on the 4S)
  *                            and u32 the logical block expected there;
  *                            stdout: the 8192 data bytes of each (the page
  *                            without its metadata), zeros for ffffffff, for
@@ -45,7 +46,19 @@
 
 #include "ppn.h"
 
-#define K93_BLOCKS      2048
+/* blocks a CAU: 2048 on the iPad 2, 2064 on the iPhone 4S (build.sh builds both) */
+#ifndef NAND_BLOCKS
+#define NAND_BLOCKS     2048
+#endif
+#define K93_BLOCKS      NAND_BLOCKS
+/* the user-data record: type 0 / logical block at 12 (iPad 2, iOS 9);
+ * type 1 / at 8 (iPhone 4S, iOS 6) -- k93nand.c says more */
+#ifndef NAND_T_USER
+#define NAND_T_USER     0x00
+#endif
+#ifndef NAND_LBA_OFF
+#define NAND_LBA_OFF    12
+#endif
 #define K93_PAGES       256
 #define K93_PAGE_RAW    8224
 #define K93_META_OFF    1024
@@ -82,12 +95,16 @@ static double now(void)
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
+/* the row bit that asks for the SLC view of a page (raw: where | 1 << 31);
+ * K93SCAN_SLC_BIT=n sets it (the mini's driver uses 23) */
+static uint32_t slc_row;
+
 /* a failed read is read again; never ppn_recover() (k93late.h) */
 static int read_page(unsigned die, unsigned blk, unsigned pg, uint8_t *buf, uint32_t len, uint8_t *st)
 {
     int r = -1;
     for (int i = 0; i < K93_READ_TRIES && r; i++) {
-        r = ppn_read_page(die & 1, 0, PPN_ROW(die >> 1, blk, pg), buf, len, st);
+        r = ppn_read_page(die & 1, 0, PPN_ROW(die >> 1, blk, pg) | slc_row, buf, len, st);
         if (r)
             fprintf(stderr, "k93scan: die %u block %u page %u: read failed (try %d)\n", die, blk, pg, i + 1);
     }
@@ -131,9 +148,19 @@ int main(int argc, char **argv)
         unsigned long n = 0, rawfails = 0;
         while (!stop && fread(in, 1, 4, stdin) == 4) {
             uint32_t where = le32(in);
-            if (where >> 21)
+            const char *sb = getenv("K93SCAN_SLC_BIT");
+            int slc = where >> 31;
+            if (slc && !sb) {
+                fprintf(stderr, "k93scan: SLC asked for without K93SCAN_SLC_BIT\n");
                 return 2;
-            unsigned die = where >> 19 & 3, blk = where >> 8 & 2047, pg = where & 255;
+            }
+            slc_row = slc ? 1u << atoi(sb) : 0;
+            where &= 0x7fffffffu;
+            if (where >= 4u * K93_BLOCKS * K93_PAGES) {
+                fprintf(stderr, "k93scan: position %u is past the flash\n", where);
+                return 2;
+            }
+            unsigned die = where / (K93_BLOCKS * K93_PAGES), blk = where / K93_PAGES % K93_BLOCKS, pg = where % K93_PAGES;
             memset(buf, 0, K93_PAGE_RAW);
             if (read_page(die, blk, pg, buf, K93_PAGE_RAW, &st)) {
                 st = 0xfe;
@@ -163,17 +190,17 @@ int main(int argc, char **argv)
             if (where == 0xffffffff) {
                 holes++;
             } else {
-                unsigned die = where >> 19 & 3, blk = where >> 8 & 2047, pg = where & 255;
+                unsigned die = where / (K93_BLOCKS * K93_PAGES), blk = where / K93_PAGES % K93_BLOCKS, pg = where % K93_PAGES;
                 int r = where >> 21 ? -1
                       : read_page(die, blk, pg, buf, K93_PAGE_RAW, &st);
                 if (r || st != 0x40) {
                     if (bad++ < 50)
                         fprintf(stderr, "logical block %u at %u/%u/%u: %s, status 0x%02x\n", lba, die, blk, pg,
                                 r ? "bus failure" : "not clean", st);
-                } else if (buf[K93_META_OFF] || le32(buf + K93_META_OFF + 12) != lba) {
+                } else if (buf[K93_META_OFF] != NAND_T_USER || le32(buf + K93_META_OFF + NAND_LBA_OFF) != lba) {
                     if (wrong++ < 50)
                         fprintf(stderr, "logical block %u at %u/%u/%u: the page says type %u, block %u\n", lba, die,
-                                blk, pg, buf[K93_META_OFF], le32(buf + K93_META_OFF + 12));
+                                blk, pg, buf[K93_META_OFF], le32(buf + K93_META_OFF + NAND_LBA_OFF));
                 } else {
                     memcpy(out, buf, K93_META_OFF);
                     memcpy(out + K93_META_OFF, buf + K93_META_OFF + 16, 8192 - K93_META_OFF);

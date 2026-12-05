@@ -99,6 +99,7 @@ esac
 # And which iPad: one image boots both.
 case "$(cascadia-board 2>/dev/null)" in
     k93) model="iPad 2 Wi-Fi (K93AP / S5L8940X)" ;;
+    n94) model="iPhone 4S (N94AP / S5L8940X)" ;;
     *)   model="iPad mini 1st gen (P105AP / S5L8942X)" ;;
 esac
 if grep -q -e @ROOT@ -e @MODEL@ /etc/motd 2>/dev/null; then
@@ -275,6 +276,21 @@ if [ "$BOARD" = k93 ]; then
         msg "K93: touch -- z2-boot started (/tmp/z2boot.log)"
     else
         msg "K93: touch -- not started (no /dev/hx-touch, K93.mtprops or mtcal.bin)"
+    fi
+elif [ "$BOARD" = n94 ]; then
+    # The iPhone 4S's digitizer: AppleMultitouchN1SPI (N1F56) with the iOS
+    # 6.1.3 N1 bootloader's defaults, checked against iOS's own trace on the
+    # phone (tools/z2-boot.c -L/-K/-Q).  Touch works (2026-12-04).  No -q:
+    # quiet mode skips the GET d9 that gives the driver the panel's metrics.
+    if [ -x /sbin/z2-boot ] && [ -c /dev/hx-touch ] && [ -s /lib/firmware/mtcal.bin ] \
+       && [ -s /lib/firmware/N94.mtprops ]; then
+        P=; [ -s /lib/firmware/proxcal.bin ] && P="-P /lib/firmware/proxcal.bin"
+        setsid /sbin/z2-boot -F 0x16e4 -L 0x1000300c -K -C 0x00400200 -Q 0x00400180 \
+            -E 0x10001800 -b 9d090900 -a 21 $P -c /lib/firmware/mtcal.bin \
+            /lib/firmware/N94.mtprops >/tmp/z2boot.log 2>&1 </dev/null &
+        msg "N94: touch -- z2-boot started (/tmp/z2boot.log)"
+    else
+        msg "N94: touch -- not started (no /dev/hx-touch, N94.mtprops or mtcal.bin)"
     fi
 elif [ -x /sbin/z2-boot ] && [ -s /lib/firmware/mtcal.bin ] && [ -s /lib/firmware/P105.mtprops ]; then
     setsid /sbin/z2-boot -c /lib/firmware/mtcal.bin >/tmp/z2boot.log 2>&1 </dev/null &

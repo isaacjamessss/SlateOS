@@ -68,6 +68,8 @@ FLASH_PART=System
 FLASH_NBD=/dev/nbd4
 FLASH_MNT=/mnt/ios
 FLASH_DIR=slate
+FLASH_VOLUME=Linux
+FLASH_RW=
 # /data.  image: DATA_SRC, a file or a block device, as it always was.
 # ram: memory (a tmpfs, which the compressed swap takes when it is cold) laid
 # over DATA_SEED, a read-only SquashFS of a prepared /data, if there is one.
@@ -126,8 +128,45 @@ store_answers() {
 # iOS's System partition, read-only, from the tablet's own flash.  k93nand
 # must never be killed with KILL, nor in the middle of a read by anything
 # else: it stops between pages on TERM (android/nand/README.md).
+# The kernel's Swiss FTL (apple_ftl, iPhone 4S): its LwVM volume by name, as
+# /dev/ftl0pN, from the line it logs when it makes the device.
+ftl_volume() {
+    v=$(dmesg | sed -n "s/.*apple_ftl: \(ftl0p[0-9]*\) = $1 .*/\1/p" | tail -n 1)
+    [ -n "$v" ] && [ -b /dev/$v ] && echo /dev/$v
+}
+
 flash_mount() {
     mounted $FLASH_MNT && return 0
+    # apple_ftl does not mount the FTL by itself (apple_ftl.auto_mount=0, so
+    # that a maintenance tool can have the flash): ask it to, once.
+    if [ -w /sys/module/apple_ftl/parameters/mount ] && [ ! -b /dev/ftl0 ]; then
+        echo 1 > /sys/module/apple_ftl/parameters/mount 2>/dev/null
+        n=0; while [ $n -lt 60 ] && [ ! -b /dev/ftl0 ]; do sleep 1; n=$((n + 1)); done
+    fi
+    # iPhone 4S: the "Linux" volume, written by Linux through apple_ftl (HFS+,
+    # made by iOS): the store at its root, data.img on it read-write.
+    fv=$(ftl_volume "$FLASH_VOLUME")
+    if [ -n "$fv" ]; then
+        mkdir -p $FLASH_MNT
+        # An HFS+ volume smaller than its partition (the partition grown,
+        # the filesystem not yet -- iOS grows it): Linux looks for the backup
+        # header at the device's end, so mount a loop device of the
+        # filesystem's own size (block size * total blocks, header +40/+44).
+        hb=$(dd if="$fv" bs=1 skip=1064 count=8 2>/dev/null | od -An -tu1 | tr -s ' ' ' ')
+        set -- $hb
+        fsz=$(( ($1 << 24 | $2 << 16 | $3 << 8 | $4) * ($5 << 24 | $6 << 16 | $7 << 8 | $8) ))
+        dsz=$(blockdev --getsize64 "$fv" 2>/dev/null || echo 0)
+        if [ "$fsz" -gt 0 ] && [ "$fsz" -lt "$dsz" ]; then
+            lo=$(losetup -f) && slate-losize "$lo" "$fv" "$fsz" && fv=$lo \
+                && say "flash: the filesystem is $((fsz >> 20)) MiB of the $((dsz >> 20)) MiB volume (iOS grows it)"
+        fi
+        if mount -t hfsplus -o rw "$fv" $FLASH_MNT 2>/dev/null; then
+            FLASH_DIR=.; FLASH_RW=1
+            say "flash: the $FLASH_VOLUME volume ($fv), read-write"
+            return 0
+        fi
+        say "flash: $fv ($FLASH_VOLUME) did not mount read-write"
+    fi
     command -v k93nand >/dev/null || { say "no k93nand in this image"; return 1; }
     [ -b $FLASH_NBD ] || { say "no $FLASH_NBD"; return 1; }
     if [ "$(nbd_size $FLASH_NBD)" -le 0 ]; then
@@ -185,7 +224,14 @@ store_mount() {
         none) return 0 ;;
         nfs) mount -t nfs -o "$STORE_NFS_OPTS" "$STORE_NFS" $ST ;;
         dir) mount --bind "$STORE_DIR" $ST ;;
-        flash) flash_mount && [ -d $FLASH_MNT/$FLASH_DIR ] && mount --bind $FLASH_MNT/$FLASH_DIR $ST ;;
+        flash) flash_mount && [ -d $FLASH_MNT/$FLASH_DIR ] || return 1
+            # an update copied in while Android ran from the old one: take it now
+            for f in system.sfs ramdisk.img; do
+                [ -n "$FLASH_RW" ] && [ -s "$FLASH_MNT/$FLASH_DIR/$f.new" ] && [ -e "$FLASH_MNT/$FLASH_DIR/$f.new.ok" ] \
+                    && mv -f "$FLASH_MNT/$FLASH_DIR/$f.new" "$FLASH_MNT/$FLASH_DIR/$f" \
+                    && rm -f "$FLASH_MNT/$FLASH_DIR/$f.new.ok" && say "flash: $f updated" && sync
+            done
+            mount --bind $FLASH_MNT/$FLASH_DIR $ST ;;
         *) die "unknown STORE_KIND=$STORE_KIND" ;;
     esac
 }
@@ -218,6 +264,12 @@ data_image() {
             1|2|3) say "data: mended after an unclean stop (e2fsck $rc)" ;;
             *) say "data: $DATA_SRC cannot be mended automatically (e2fsck $rc, $RUN/data-fsck.log): not mounted, left for a person to repair"; return 1 ;;
         esac
+        # an image file made bigger (iOS: slate grow): the filesystem follows
+        if [ -f "$DATA_SRC" ] && command -v resize2fs >/dev/null; then
+            resize2fs "$DATA_SRC" > $RUN/data-resize.log 2>&1 \
+                && grep -q "is now" $RUN/data-resize.log \
+                && say "data: grown to $(( $(stat -c %s "$DATA_SRC") >> 20 )) MiB"
+        fi
     fi
     mount -t ext4 -o "${lo}noatime,nosuid,nodev" "$DATA_SRC" $A/data
 }
@@ -420,7 +472,8 @@ start() {
     store_pick
     store_mount || die "the store did not mount ($STORE_KIND)"
     echo "$STORE_KIND" > $RUN/store-kind
-    [ -n "$DATA_KIND" ] || { DATA_KIND=image; [ "$STORE_KIND" = flash ] && DATA_KIND=ram; }
+    [ -n "$DATA_KIND" ] || { DATA_KIND=image
+        [ "$STORE_KIND" = flash ] && { [ -n "$FLASH_RW" ] && [ -s $ST/data.img ] || DATA_KIND=ram; }; }
     if [ "$STORE_KIND" = nfs ] && [ -n "$STORE_NBD" ] && ! mounted $A/data && ! mounted $A/system; then
         if nbd_attach system /dev/nbd0 && nbd_attach "$DATA_NBD_NAME" /dev/nbd1; then
             SYSTEM_SRC=/dev/nbd0; DATA_SRC=/dev/nbd1
@@ -489,6 +542,11 @@ start() {
     env_bin=$(command -v env) || die "no env in this image"
     setsid unshare -m -p -f --propagation private /bin/sh -c "
         cd $A && mount --move $A / || exit 97
+        # shared, as Android's root is on a phone: vold's FUSE mount under
+        # /mnt/runtime/default only reaches /storage (a slave bind of it)
+        # through propagation; private, adb's /sdcard was an empty root-only
+        # directory (2026-12-04).  The namespace itself stays private.
+        mount --make-rshared / || exit 96
         exec $env_bin -i PATH=/sbin:/system/sbin:/system/bin:/system/xbin:/vendor/bin \\
             $chroot_bin . /init" </dev/null >$RUN/init.out 2>&1 &
     up=$!

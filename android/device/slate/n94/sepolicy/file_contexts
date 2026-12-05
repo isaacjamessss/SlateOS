@@ -1,0 +1,3 @@
+# Slate OS, Android edition: nothing device-specific is labelled yet.  The
+# build is permissive (androidboot.selinux=permissive); services of ours name
+# their domain with seclabel in init.n94.rc.

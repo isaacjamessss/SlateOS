@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Software codecs only: nothing drives the A5's video decoder yet.  The
+     video list is AOSP's low-end one with two limits lowered to what was
+     measured: see its head. -->
+<MediaCodecs>
+    <Include href="media_codecs_google_audio.xml" />
+    <Include href="media_codecs_slate_video.xml" />
+</MediaCodecs>

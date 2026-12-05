@@ -1,0 +1,8 @@
+# /data without a flash writer is an overlay: a read-only seed below, memory
+# above (android/target/slate-android, DATA_KIND=ram).  Android 8.1's policy
+# names no labelling for overlayfs, so the kernel answered every attempt to
+# label a file there with EOPNOTSUPP; installd's restorecon failed for every
+# package, and the package manager's "recovery" deleted their data
+# (2026-12-03, ANDROID_DEVELOPMENT.md).  Labels are extended attributes on
+# an overlay as on the filesystems under it; Android 10 has this same line.
+fs_use_xattr overlay u:object_r:labeledfs:s0;

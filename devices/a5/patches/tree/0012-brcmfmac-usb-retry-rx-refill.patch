@@ -1,0 +1,75 @@
+brcmfmac: usb: retry a receive refill that found no memory
+
+On the iPhone 4S under Android 8.1 memory pressure, dev_alloc_skb() in
+brcmf_usb_rx_refill() failed; the request stayed on the free queue for
+good, and once every receive request had gone that way nothing more was
+received: scans timed out and Wi-Fi stayed down until the chip was reset.
+Retry the refill shortly from a work item instead.
+
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/usb.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/usb.c
+@@ -145,6 +145,8 @@
+ 	spinlock_t qlock;
+ 	struct list_head rx_freeq;
+ 	struct list_head rx_postq;
++	/* a refill that found no memory: retried shortly, not given up */
++	struct delayed_work rx_retry;
+ 	struct list_head tx_freeq;
+ 	struct list_head tx_postq;
+ 	uint rx_pipe, tx_pipe;
+@@ -577,7 +579,14 @@
+ 
+ 	skb = dev_alloc_skb(devinfo->bus_pub.bus_mtu);
+ 	if (!skb) {
++		/*
++		 * Out of atomic memory (an iPhone 4S under Android's memory
++		 * pressure, 2026-12-04): the request used to stay on the free
++		 * queue for good, and once all were there nothing more was
++		 * received -- scans timed out until the chip was reset.
++		 */
+ 		brcmf_usb_enq(devinfo, &devinfo->rx_freeq, req, NULL);
++		schedule_delayed_work(&devinfo->rx_retry, msecs_to_jiffies(20));
+ 		return;
+ 	}
+ 	req->skb = skb;
+@@ -594,6 +603,8 @@
+ 		brcmu_pkt_buf_free_skb(req->skb);
+ 		req->skb = NULL;
+ 		brcmf_usb_enq(devinfo, &devinfo->rx_freeq, req, NULL);
++		if (ret == -ENOMEM)
++			schedule_delayed_work(&devinfo->rx_retry, msecs_to_jiffies(20));
+ 	}
+ 	return;
+ }
+@@ -610,6 +621,15 @@
+ 		brcmf_usb_rx_refill(devinfo, req);
+ }
+ 
++static void brcmf_usb_rx_retry(struct work_struct *work)
++{
++	struct brcmf_usbdev_info *devinfo =
++		container_of(to_delayed_work(work), struct brcmf_usbdev_info, rx_retry);
++
++	if (devinfo->bus_pub.state == BRCMFMAC_USB_STATE_UP)
++		brcmf_usb_rx_fill_all(devinfo);
++}
++
+ static void
+ brcmf_usb_state_change(struct brcmf_usbdev_info *devinfo, int state)
+ {
+@@ -1215,6 +1235,7 @@
+ 
+ static void brcmf_usb_detach(struct brcmf_usbdev_info *devinfo)
+ {
++	cancel_delayed_work_sync(&devinfo->rx_retry);
+ 	brcmf_dbg(USB, "Enter, devinfo %p\n", devinfo);
+ 
+ 	/* free the URBS */
+@@ -1281,6 +1302,7 @@
+ 	spin_lock_init(&devinfo->tx_flowblock_lock);
+ 
+ 	INIT_LIST_HEAD(&devinfo->rx_freeq);
++	INIT_DELAYED_WORK(&devinfo->rx_retry, brcmf_usb_rx_retry);
+ 	INIT_LIST_HEAD(&devinfo->rx_postq);
+ 
+ 	INIT_LIST_HEAD(&devinfo->tx_freeq);

@@ -1,0 +1,31 @@
+brcmfmac: refuse action frames and probe responses without a P2P device
+
+On the iPhone 4S (BCM4330 on HSIC) every action frame Android 8.1's
+wpa_supplicant sends on wlan0 fails, the abort fails (-52), and a NULL
+write follows within seconds: the phone resets into iOS.  Without a P2P
+device interface there is nothing these frames are for here.
+
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+@@ -5575,6 +5575,21 @@
+ 
+ 	vif = container_of(wdev, struct brcmf_cfg80211_vif, wdev);
+ 
++	/*
++	 * Without a P2P device interface (none created, or P2P off with
++	 * feature_disable), probe responses would go to a NULL vif, and
++	 * action frames down brcmf_p2p_send_action_frame(), which on the
++	 * iPhone 4S's BCM4330 fails every attempt, fails the abort too
++	 * (-52), and then writes through NULL: Android 8.1's supplicant
++	 * sends public action frames on wlan0 soon after it associates
++	 * (netconsole, 2026-12-04: three resets into iOS).  Refuse both;
++	 * the supplicant goes on without them.
++	 */
++	if (!cfg->p2p.bss_idx[P2PAPI_BSSCFG_DEVICE].vif &&
++	    (ieee80211_is_probe_resp(mgmt->frame_control) ||
++	     ieee80211_is_action(mgmt->frame_control)))
++		return -EOPNOTSUPP;
++
+ 	if (ieee80211_is_probe_resp(mgmt->frame_control)) {
+ 		/* Right now the only reason to get a probe response */
+ 		/* is for p2p listen response or for p2p GO from     */

@@ -1,0 +1,6 @@
+# The iPhone 4S buttons (gpio-keys in dts/n94ap.dts).  The side switch is
+# SW_ROTATE_LOCK (0x0e) and needs no key.
+key 172   HOME          WAKE
+key 116   POWER         WAKE
+key 115   VOLUME_UP
+key 114   VOLUME_DOWN

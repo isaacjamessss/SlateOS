@@ -1,0 +1,11 @@
+/vendor/etc/sgx2d -- where the GPU driver (Mesa's sgx, /vendor/lib/egl/
+libEGL_mesa.so) looks for its data, the "pack".
+
+The pack is not part of this image: it is computed from Apple's firmware
+for the device (the IPSW the port is built from), and Apple's data is not
+ours to distribute.  The outer Linux mounts it here when Android starts
+(slate-android: GPU_PACK, by default gpu/sgx2d in the store).  How it is
+made: devices/a5/docs/GPU.md and android/gpu/README.md in the source tree.
+
+If this directory holds only this file, applications that ask for OpenGL ES
+get the software renderer (SwiftShader) instead of the GPU.
